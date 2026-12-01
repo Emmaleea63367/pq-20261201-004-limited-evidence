@@ -2,7 +2,7 @@
 
 import json
 
-from . import catalog, detect, package, policy, review
+from . import catalog, delegation, detect, package, policy, review
 from .input import digest, encode, fields, file_name, hash_record, hash_text, identifier, integer, need, sequence, text
 
 
@@ -12,6 +12,10 @@ def _decision_state(desk, scan, finding, at):
         return {"finding": finding_id, "state": "notice", "exception": None}
     if not finding["waivable"]:
         return {"finding": finding_id, "state": "must-fix", "exception": None}
+    adopted = delegation.current_adoption(desk, scan, finding, at)
+    if adopted is not None:
+        return {"finding": finding_id, "state": "externally-reviewed", "exception": None,
+                "external_review": adopted}
     disposition = desk.row("""
         SELECT d.decision,d.decided_at,m.enabled FROM decisions AS d JOIN members AS m ON m.id=d.actor
         WHERE d.scan=? AND d.finding=?
@@ -23,6 +27,15 @@ def _decision_state(desk, scan, finding, at):
     exception = review.effective_exception(desk, scan, finding_id, at)
     return {"finding": finding_id, "state": "excepted" if exception else "awaits-exception",
             "exception": exception}
+
+
+def _waived(state):
+    return state in {"notice", "excepted", "externally-reviewed"}
+
+
+def waived(state):
+    """该发现状态是否已经不再阻断当前放行。"""
+    return _waived(state)
 
 
 def assess(desk, scan, at):
@@ -39,7 +52,7 @@ def assess(desk, scan, at):
     if not 0 <= at - scan["checked_at"] < rule["scan_max_age"]:
         reasons.append("scan-out-of-date")
     decisions = [_decision_state(desk, scan, item, at) for item in result["findings"]]
-    active = [item["finding"] for item in decisions if item["state"] not in {"notice", "excepted"}]
+    active = [item["finding"] for item in decisions if not waived(item["state"])]
     return {"scan": scan["id"], "package": scan["package"], "channel": scan["channel"],
             "eligible": not reasons and not active, "stale_reasons": reasons,
             "blocking": active, "decisions": decisions}
@@ -73,6 +86,11 @@ def _emission(desk, scan, assessment, at):
             {"finding": row["finding"], "exception": row["exception"]["id"],
              "expires": row["exception"]["expires"]}
             for row in assessment["decisions"] if row["exception"]
+        ],
+        "external_review": [
+            {"finding": row["finding"], "adoption": row["external_review"]["adoption"],
+             "opinion": row["external_review"]["opinion"], "delegation": row["external_review"]["delegation"]}
+            for row in assessment["decisions"] if row.get("external_review")
         ],
     }
 
@@ -146,11 +164,18 @@ def check(desk, actor, at, body):
     active_exceptions = {
         item["exception"]["id"] for item in current["decisions"] if item["exception"] is not None
     }
+    active_reviews = {
+        item["external_review"]["adoption"] for item in current["decisions"]
+        if item.get("external_review") is not None
+    }
     exception_changed = any(item["exception"] not in active_exceptions for item in historical["review"])
+    external_changed = any(item["adoption"] not in active_reviews for item in historical["external_review"])
     return {"id": row["id"], "digest": row["digest"], "package": row["package"], "channel": row["channel"],
             "issued_at": row["issued_at"], "retired_at": row["retired_at"], "retired_reason": row["retired_reason"],
-            "exception_changed": exception_changed, "assessment": current,
-            "active": row["retired_at"] is None and current["eligible"] and not exception_changed}
+            "exception_changed": exception_changed, "external_review_changed": external_changed,
+            "assessment": current,
+            "active": row["retired_at"] is None and current["eligible"]
+            and not exception_changed and not external_changed}
 
 
 def export(desk, actor, at, body):
@@ -167,7 +192,8 @@ def verify(body, *, expected, channel=None):
     fields(body, ("digest", "release"))
     wanted = digest(expected, "独立获得的发布件摘要")
     data = fields(body["release"], ("version", "desk", "package", "revision", "package_digest", "channel",
-                                  "policy_digest", "catalogue_digest", "scan_digest", "built_at", "files", "review"))
+                                  "policy_digest", "catalogue_digest", "scan_digest", "built_at", "files",
+                                  "review", "external_review"))
     need(type(data["version"]) is int and data["version"] == 1, "format", "发布件版本不受支持")
     for key in ("desk", "package", "channel"):
         identifier(data[key], key)
@@ -194,6 +220,15 @@ def verify(body, *, expected, channel=None):
         integer(item["expires"], "例外截止", data["built_at"] + 1)
         need(finding not in flagged, "duplicate", "发现例外重复")
         flagged.add(finding)
+    flagged_external = set()
+    for item in sequence(data["external_review"], "外部复核索引", limit=20_000):
+        fields(item, ("finding", "adoption", "opinion", "delegation"))
+        finding = digest(item["finding"], "发现摘要")
+        for key in ("adoption", "opinion", "delegation"):
+            identifier(item[key], key)
+        need(finding not in flagged_external, "duplicate", "发现外部复核重复")
+        flagged_external.add(finding)
+    need(not (flagged & flagged_external), "duplicate", "同一发现不能同时按例外和外部复核放行")
     need(wanted == digest(body["digest"], "发布摘要") == hash_record(data),
          "integrity", "发布件摘要与外部记录不一致")
     return {"digest": wanted, "files": sorted(names), "channel": data["channel"], "revision": data["revision"]}

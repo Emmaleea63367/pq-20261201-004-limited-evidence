@@ -5,6 +5,7 @@ import copy
 import tempfile
 from pathlib import Path
 
+from . import delegation
 from .audit import verify_segment
 from .cli import operation
 from .input import encode, need, read_json
@@ -142,13 +143,87 @@ def exercise(root, case):
         inspection = call("admin", "reconcile", {}, delta=7)
         need(verify_segment(audit["segment"]) == inspection["journal"] and inspection["valid"],
              "acceptance", "从发布件回查审查与审计记录失败")
+
+        delegated = _delegation_exercise(call, case, delta=8)
         return {
             "initial_public_blockers": len(blocked["blocking"]),
             "separate_partner_release": clear_partner["id"],
             "verified_public_files": transfer["files"],
             "withdrawn": status["id"],
             "audit_entries": inspection["journal"]["number"],
+            "delegation": delegated,
         }
+
+
+def _delegation_exercise(call, case, *, delta):
+    """在两个授权范围内实际办理委托和外部意见，演示证据与放行边界。"""
+    incoming = copy.deepcopy(case["package"])
+    incoming["id"] = "summer-field"
+    incoming["show"] = "夏天的田野（合成节目）"
+    incoming["routes"] = [row for row in incoming["routes"] if row["channel"] == "public-web"]
+    incoming["routes"][0]["assets"] = ["captions/main.txt"]
+    # 与另一节目共用同一构建摘要，但版本不在任何公告范围内。
+    incoming["components"][1]["version"] = "3.0.0"
+    call("editor", "register-package", incoming, delta=delta - 1)
+    scan = call("analyst", "scan-package", {
+        "id": "summer-clean",
+        "package": "summer-field",
+        "revision": 1,
+        "channel": "public-web",
+    }, delta=delta)
+    dirty = call("analyst", "scan-package", {
+        "id": "winter-open",
+        "package": "winter-river",
+        "revision": 1,
+        "channel": "public-web",
+    }, delta=delta)
+    finding = next(item for item in dirty["findings"] if item["category"] == "component-advisory")
+    call("analyst", "delegate-review", {
+        "id": "outside-check",
+        "scan": "winter-open",
+        "finding": finding["id"],
+        "reviewer": "outsider",
+        "expires": 1000 + delta + 400,
+        "reference": "external-case-9",
+    }, delta=delta)
+    evidence = call("outsider", "delegation-evidence", {"id": "outside-check"}, delta=delta)
+    verified = delegation.verify({"envelope": {"digest": evidence["digest"],
+                                               "evidence": evidence["evidence"]},
+                                  "expected": evidence["digest"]})
+    blob = encode(evidence["evidence"])
+    for hidden in ("winter-river", "summer-field", "public-web", "web-player", "captions/main.txt"):
+        need(hidden not in blob, "acceptance", "外部证据泄露了未授权节目、渠道或素材")
+    document = evidence["evidence"]
+    opinion = call("outsider", "submit-opinion", {
+        "id": "outside-opinion",
+        "delegation": "outside-check",
+        "evidence": evidence["digest"],
+        "component": document["component"]["token"],
+        "path": document["path"],
+        "stance": "confirms",
+        "rationale": "仅核对委托指明的字幕组件构建与启用路径",
+    }, delta=delta)
+    call("analyst", "adopt-opinion", {
+        "id": "summer-waiver",
+        "opinion": opinion["id"],
+        "scan": "winter-open",
+        "finding": finding["id"],
+        "note": "内部核对后采纳，仅覆盖该构建与路径",
+    }, delta=delta)
+    coverage = call("analyst", "external-coverage", {"scan": "winter-open"}, delta=delta)
+    need(coverage["adopted_current"] == [opinion["id"]], "acceptance", "当前发行没有采纳范围内的意见")
+    other = call("analyst", "external-coverage", {"scan": "summer-clean"}, delta=delta)
+    need(other["delegations"] == [] and not other["uncovered"], "acceptance", "另一节目被错误关联到本委托")
+    call("admin", "install-policy", {**case["policies"][0], "revision": 2}, delta=delta + 1)
+    history = call("analyst", "external-coverage", {"scan": "winter-open"}, delta=delta + 1)
+    need(history["adopted_historical"] == [opinion["id"]] and not history["adopted_current"],
+         "acceptance", "适用条件变化后原意见没有转为历史证据")
+    return {
+        "verified": verified["delegation"],
+        "current": coverage["adopted_current"],
+        "historical": history["adopted_historical"],
+        "other_show_linked": bool(other["delegations"]),
+    }
 
 
 def main():

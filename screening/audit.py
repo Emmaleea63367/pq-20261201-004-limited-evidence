@@ -2,7 +2,7 @@
 
 import json
 
-from . import catalog, detect, package, policy, release
+from . import catalog, delegation, detect, package, policy, release
 from .input import digest, fields, hash_record, hash_text, identifier, integer, need, sequence
 
 
@@ -106,6 +106,9 @@ def reconcile(desk, actor, _at, body):
                 need(content["scan_digest"] == hash_record(stored), "integrity", "发布件对应的审查无法复算")
             except ValueError:
                 issues.append({"kind": "release-proof-mismatch", "release": specimen["id"], "scan": row["id"]})
+        for item in desk.rows("SELECT * FROM delegations WHERE scan=? ORDER BY id", row["id"]):
+            if not delegation.valid_record(desk, item):
+                issues.append({"kind": "delegation-proof-mismatch", "delegation": item["id"], "scan": row["id"]})
         result["checks"] += 1
     result["channels"] = _channel_summary(rows[:limit])
     result["valid"] = not result["issues"] and (

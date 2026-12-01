@@ -24,6 +24,16 @@
       "id": "auditor",
       "role": "auditor",
       "organization": "oversight"
+    },
+    {
+      "id": "outsider",
+      "role": "external",
+      "organization": "external-lab"
+    },
+    {
+      "id": "second-outsider",
+      "role": "external",
+      "organization": "second-lab"
     }
   ],
   "policies": [

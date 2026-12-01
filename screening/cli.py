@@ -8,10 +8,13 @@ import sys
 import time
 from pathlib import Path
 
-from . import audit, catalog, containment, detect, inspection, intake, package, planning, policy, release, repair, reporting, review
+from . import audit, catalog, containment, delegation, detect, inspection, intake, package, planning, policy, release, repair, reporting, review
 from .input import Rejected, encode, fields, read_json
 from .state import ROLE_NAMES, Desk, add_member, disable_member
 
+
+# 外部复核人只走委托命令，不使用节目组内部的读写命令。
+INTERNAL_ROLES = ROLE_NAMES
 
 WRITE_COMMANDS = {
     "add-member": ({"security"}, add_member),
@@ -32,37 +35,44 @@ WRITE_COMMANDS = {
     "issue-release": ({"publisher"}, release.issue),
     "withdraw-affected": ({"security"}, containment.withdraw),
     "revoke-release": ({"publisher", "security"}, release.revoke),
+    "delegate-review": ({"security", "analyst"}, delegation.delegate),
+    "revoke-delegation": ({"security", "analyst"}, delegation.revoke),
+    "submit-opinion": ({"external"}, delegation.submit_opinion),
+    "adopt-opinion": ({"analyst", "security"}, delegation.adopt),
 }
 
 READ_COMMANDS = {
-    "policy": (ROLE_NAMES, policy.show),
+    "policy": (INTERNAL_ROLES, policy.show),
     "notice-history": ({"auditor", "security"}, catalog.history),
-    "show-scan": (ROLE_NAMES, detect.show),
-    "submission": (ROLE_NAMES, intake.show),
-    "review-summary": (ROLE_NAMES, review.summary),
-    "release-status": (ROLE_NAMES, release.status),
+    "show-scan": (INTERNAL_ROLES, detect.show),
+    "submission": (INTERNAL_ROLES, intake.show),
+    "review-summary": (INTERNAL_ROLES, review.summary),
+    "release-status": (INTERNAL_ROLES, release.status),
     "preview-withdrawal": ({"security"}, containment.preview),
     "withdrawal-status": ({"security", "auditor", "publisher"}, containment.status),
     "withdrawals": ({"security", "auditor", "publisher"}, containment.page),
-    "check-release": (ROLE_NAMES, release.check),
+    "check-release": (INTERNAL_ROLES, release.check),
     "export-release": ({"publisher"}, release.export),
-    "compare-scans": (ROLE_NAMES, inspection.compare),
+    "compare-scans": (INTERNAL_ROLES, inspection.compare),
     "trace-finding": ({"analyst", "security", "auditor"}, inspection.trace),
     "inspect-candidate": ({"analyst", "editor", "security"}, planning.inspect_candidate),
     "advisory-routes": ({"analyst", "auditor", "security"}, planning.advisory_routes),
     "affected-builds": ({"analyst", "auditor", "security"}, planning.affected_builds),
-    "package-surface": (ROLE_NAMES, inspection.package_surface),
+    "package-surface": (INTERNAL_ROLES, inspection.package_surface),
     "catalogue-impact": ({"security", "analyst", "auditor"}, inspection.catalogue_impact),
-    "repair": (ROLE_NAMES, repair.show),
-    "repairs": (ROLE_NAMES, repair.search),
-    "review-queue": (ROLE_NAMES, reporting.review_queue),
-    "finding-queue": (ROLE_NAMES, reporting.finding_queue),
-    "release-history": (ROLE_NAMES, reporting.release_history),
-    "package-history": (ROLE_NAMES, reporting.series),
+    "repair": (INTERNAL_ROLES, repair.show),
+    "repairs": (INTERNAL_ROLES, repair.search),
+    "review-queue": (INTERNAL_ROLES, reporting.review_queue),
+    "finding-queue": (INTERNAL_ROLES, reporting.finding_queue),
+    "release-history": (INTERNAL_ROLES, reporting.release_history),
+    "package-history": (INTERNAL_ROLES, reporting.series),
     "audit-segment": ({"auditor", "security"}, audit.segment),
     "inspect-sources": ({"auditor", "security"}, audit.inspect_sources),
     "release-basis": ({"auditor", "security"}, audit.release_basis),
     "reconcile": ({"auditor", "security"}, audit.reconcile),
+    "delegation-evidence": ({"external"}, delegation.evidence),
+    "delegation-status": ({"security", "analyst", "auditor", "external"}, delegation.status),
+    "external-coverage": ({"security", "analyst", "auditor"}, delegation.coverage),
 }
 
 
@@ -82,7 +92,8 @@ def _envelope(body):
 def parser():
     arguments = argparse.ArgumentParser(description="本地纪录片发行包安全审查")
     arguments.add_argument("command", choices=sorted(set(WRITE_COMMANDS) | set(READ_COMMANDS)
-                                                       | {"init", "verify-release", "verify-segment"}))
+                                                       | {"init", "verify-release", "verify-segment",
+                                                          "verify-delegation"}))
     arguments.add_argument("--root", type=Path, help="审查数据库的私有工作目录")
     arguments.add_argument("--actor", help="登记的经办标识")
     arguments.add_argument("--input", type=Path, help="UTF-8 JSON 输入")
@@ -96,6 +107,8 @@ def _dispatch(args):
         return _envelope(body)
     if args.command == "verify-segment":
         return audit.verify_segment(body)
+    if args.command == "verify-delegation":
+        return delegation.verify(body)
     if args.root is None:
         raise Rejected("format", "本次操作需要指定工作目录")
     at = int(time.time())
@@ -109,7 +122,8 @@ def _dispatch(args):
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if args.output is not None and args.command not in READ_COMMANDS and args.command not in {"verify-release", "verify-segment"}:
+    if args.output is not None and args.command not in READ_COMMANDS and args.command not in {
+            "verify-release", "verify-segment", "verify-delegation"}:
         parser().error("写入状态的操作只通过标准输出返回结果")
     try:
         result = encode(_dispatch(args)) + "\n"

@@ -11,6 +11,8 @@ from .input import choose, encode, fields, hash_record, identifier, integer, nee
 
 
 ROLE_NAMES = {"security", "editor", "analyst", "publisher", "auditor"}
+# 外部复核人只使用委托证据和意见命令，不参与节目组内部的读写范围。
+MEMBER_ROLES = ROLE_NAMES | {"external"}
 SCHEMA = """
 CREATE TABLE desks (name TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE members (
@@ -90,6 +92,34 @@ CREATE TABLE journal (
 CREATE INDEX releases_by_package ON releases(channel,package,issued_at);
 CREATE INDEX scans_by_channel ON scans(package, channel, checked_at);
 CREATE INDEX exceptions_by_finding ON exceptions(scan,finding);
+CREATE TABLE delegations (
+  id TEXT PRIMARY KEY, scan TEXT NOT NULL REFERENCES scans(id),
+  channel TEXT NOT NULL, package TEXT NOT NULL, package_revision INTEGER NOT NULL,
+  package_digest TEXT NOT NULL, policy_revision INTEGER NOT NULL, policy_digest TEXT NOT NULL,
+  catalog_sequence INTEGER NOT NULL, catalogue_digest TEXT NOT NULL,
+  finding TEXT NOT NULL, reviewer TEXT NOT NULL REFERENCES members(id),
+  scope TEXT NOT NULL, review_scope TEXT NOT NULL, not_covered TEXT NOT NULL,
+  expires INTEGER NOT NULL, issued_by TEXT NOT NULL REFERENCES members(id),
+  issued_at INTEGER NOT NULL,
+  revoked_by TEXT REFERENCES members(id), revoked_at INTEGER, revoke_reason TEXT,
+  FOREIGN KEY(scan,finding) REFERENCES finding_rows(scan,id)
+);
+CREATE INDEX delegations_by_scan ON delegations(scan);
+CREATE TABLE opinions (
+  id TEXT PRIMARY KEY, delegation TEXT NOT NULL REFERENCES delegations(id),
+  reference TEXT NOT NULL, stance TEXT NOT NULL, body TEXT NOT NULL, digest TEXT NOT NULL UNIQUE,
+  submitted_by TEXT NOT NULL REFERENCES members(id), submitted_at INTEGER NOT NULL
+);
+CREATE INDEX opinions_by_delegation ON opinions(delegation,id);
+CREATE TABLE adoptions (
+  id TEXT PRIMARY KEY, opinion TEXT NOT NULL UNIQUE REFERENCES opinions(id),
+  delegation TEXT NOT NULL REFERENCES delegations(id),
+  scan TEXT NOT NULL REFERENCES scans(id), finding TEXT NOT NULL,
+  adopted_by TEXT NOT NULL REFERENCES members(id), adopted_at INTEGER NOT NULL,
+  note TEXT NOT NULL, basis TEXT NOT NULL UNIQUE,
+  FOREIGN KEY(scan,finding) REFERENCES finding_rows(scan,id)
+);
+CREATE INDEX adoptions_by_scan ON adoptions(scan,finding);
 PRAGMA user_version=1;
 """
 
@@ -206,7 +236,7 @@ def add_member(desk, actor, at, body):
     fields(body, ("id", "organization", "role"), ("channel",))
     member = identifier(body["id"], "账号")
     org = identifier(body["organization"], "组织")
-    role = choose(body["role"], ROLE_NAMES, "经办职责")
+    role = choose(body["role"], MEMBER_ROLES, "经办职责")
     channel = body.get("channel")
     if channel is not None:
         identifier(channel, "发行渠道")

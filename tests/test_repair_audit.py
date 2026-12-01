@@ -160,4 +160,8 @@ class RepairAndAudit(unittest.TestCase):
         self.assertEqual(result["verified_public_files"], ["captions/main.txt"])
         self.assertEqual(result["withdrawn"], "public-copy")
         self.assertGreaterEqual(result["audit_entries"], 20)
+        self.assertEqual(result["delegation"], {
+            "verified": "outside-check", "current": ["outside-opinion"],
+            "historical": ["outside-opinion"], "other_show_linked": False,
+        })
         self.assertTrue(DEFAULT_CASE.is_file())

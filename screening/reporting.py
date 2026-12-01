@@ -75,7 +75,7 @@ def finding_queue(desk, actor, at, body):
         finding = json.loads(row["body"])
         if severity is not None and finding["severity"] != severity:
             continue
-        if blocking is not None and (row["id"] in status and status[row["id"]]["state"] not in {"notice", "excepted"}) != blocking:
+        if blocking is not None and (not release.waived(status[row["id"]]["state"])) != blocking:
             continue
         data.append({**finding, "disposition": status[row["id"]]})
         if len(data) > limit:
